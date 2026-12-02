@@ -2,6 +2,7 @@ import { Image } from 'expo-image';
 import { router, useFocusEffect } from 'expo-router';
 import { useCallback, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { DateJumpSheet } from '../../components/DateJumpSheet';
 import { getMonthSummary, photoUri } from '../../db/momentsRepo';
 import { pad, todayStr, ymd } from '../../lib/dates';
 import { useI18n } from '../../lib/i18n';
@@ -13,6 +14,7 @@ export default function Home() {
   const [y, setY] = useState(now.getFullYear());
   const [m, setM] = useState(now.getMonth());
   const [summary, setSummary] = useState<Record<string, { count: number; thumbPath: string | null }>>({});
+  const [jump, setJump] = useState(false);
   const today = todayStr();
 
   useFocusEffect(useCallback(() => {
@@ -40,7 +42,9 @@ export default function Home() {
     <View style={{ flex: 1, padding: 12 }}>
       <View style={s.header}>
         <Pressable onPress={() => shift(-1)} hitSlop={12}><Text style={s.arrow}>‹</Text></Pressable>
-        <Text style={s.month}>{monthTitle(y, m)}</Text>
+        <Pressable onPress={() => setJump(true)} style={s.monthBtn} hitSlop={8}>
+          <Text style={s.month}>📅 {monthTitle(y, m)} ▾</Text>
+        </Pressable>
         <Pressable onPress={() => shift(1)} hitSlop={12}><Text style={s.arrow}>›</Text></Pressable>
       </View>
       <View style={s.row}>{weekdays.map((w, i) => <Text key={i} style={s.week}>{w}</Text>)}</View>
@@ -62,6 +66,16 @@ export default function Home() {
         })}
       </View>
       <Text style={s.hint}>{t('home.hint')} 🧱</Text>
+
+      <DateJumpSheet
+        visible={jump}
+        year={y}
+        month={m}
+        maxYear={now.getFullYear()}
+        maxMonth={now.getMonth()}
+        onSelect={(yy, mm) => { setY(yy); setM(mm); }}
+        onClose={() => setJump(false)}
+      />
     </View>
   );
 }
@@ -69,7 +83,8 @@ export default function Home() {
 const s = StyleSheet.create({
   header: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginVertical: 12 },
   arrow: { fontSize: 36, fontWeight: '800', color: C.red, paddingHorizontal: 12 },
-  month: { fontSize: 22, fontWeight: '900', color: C.ink },
+  monthBtn: { backgroundColor: '#fff', paddingHorizontal: 16, paddingVertical: 8, borderRadius: 20 },
+  month: { fontSize: 20, fontWeight: '900', color: C.ink },
   row: { flexDirection: 'row', flexWrap: 'wrap' },
   week: { width: '14.285%', textAlign: 'center', fontWeight: '800', color: C.muted, marginBottom: 6 },
   cell: { width: '14.285%', aspectRatio: 1, padding: 2 },

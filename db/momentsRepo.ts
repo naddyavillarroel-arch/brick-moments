@@ -1,4 +1,4 @@
-import { and, desc, eq, isNull, like } from 'drizzle-orm';
+import { and, desc, eq, isNull, like, sql } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/expo-sqlite';
 import * as Crypto from 'expo-crypto';
 // En SDK 54+ la API clásica vive en 'expo-file-system/legacy'.
@@ -228,3 +228,89 @@ export function getFavorites() {
 }
 
 export type MomentWithPhotos = NonNullable<Awaited<ReturnType<typeof getMoment>>>;
+
+// ---------- Consultas filtradas y paginadas (para Favoritos y Reporte) ----------
+// Todo se calcula en SQLite: la app nunca carga miles de momentos en memoria.
+
+export type MomentFilters = { fav?: boolean; year?: number | null; month?: number | null; day?: number | null };
+const p2 = (n: number) => String(n).padStart(2, '0');
+
+/** Condición WHERE común. Las fechas son texto 'YYYY-MM-DD', se comparan por trozos. */
+function whereFor(f: MomentFilters) {
+  const c = [isNull(moments.deletedAt)];
+  if (f.fav) c.push(eq(moments.isFavorite, true));
+  if (f.year != null) c.push(sql`substr(${moments.date}, 1, 4) = ${String(f.year)}`);
+  if (f.month != null) c.push(sql`substr(${moments.date}, 6, 2) = ${p2(f.month + 1)}`);
+  if (f.day != null) c.push(sql`substr(${moments.date}, 9, 2) = ${p2(f.day)}`);
+  return and(...c);
+}
+
+/** Los `limit` momentos más recientes que cumplan los filtros (con sus fotos). */
+export function findMoments(f: MomentFilters, limit: number) {
+  return db.query.moments.findMany({
+    where: whereFor(f),
+    with: { photos: activePhotos },
+    orderBy: [desc(moments.date), desc(moments.createdAt)],
+    limit,
+  });
+}
+
+export async function countMoments(f: MomentFilters) {
+  const [r] = await db.select({ n: sql<number>`count(*)` }).from(moments).where(whereFor(f));
+  return Number(r?.n ?? 0);
+}
+
+/** Totales para las cajas del Reporte. */
+export async function getMomentStats(f: MomentFilters) {
+  const [m] = await db
+    .select({
+      total: sql<number>`count(*)`,
+      days: sql<number>`count(distinct ${moments.date})`,
+      fav: sql<number>`coalesce(sum(${moments.isFavorite}), 0)`,
+    })
+    .from(moments)
+    .where(whereFor(f));
+  const [p] = await db
+    .select({ n: sql<number>`count(*)` })
+    .from(photos)
+    .innerJoin(moments, eq(photos.momentId, moments.id))
+    .where(and(isNull(photos.deletedAt), whereFor(f)));
+  return { total: Number(m?.total ?? 0), days: Number(m?.days ?? 0), fav: Number(m?.fav ?? 0), photos: Number(p?.n ?? 0) };
+}
+
+/** Años que tienen momentos (más reciente primero). */
+export async function getYears(f: MomentFilters = {}) {
+  const rows = await db.selectDistinct({ y: sql<string>`substr(${moments.date}, 1, 4)` }).from(moments).where(whereFor(f));
+  return rows.map((r) => Number(r.y)).sort((a, b) => b - a);
+}
+
+/** Cantidad de momentos por mes (índices 0..11) dentro de los filtros dados. */
+export async function getMonthCounts(f: MomentFilters) {
+  const rows = await db
+    .select({ m: sql<string>`substr(${moments.date}, 6, 2)`, n: sql<number>`count(*)` })
+    .from(moments)
+    .where(whereFor(f))
+    .groupBy(sql`substr(${moments.date}, 6, 2)`);
+  const out: number[] = Array(12).fill(0);
+  rows.forEach((r) => { out[Number(r.m) - 1] = Number(r.n); });
+  return out;
+}
+
+/** El mes (año + mes) con más momentos dentro de los filtros dados. */
+export async function getTopMonth(f: MomentFilters) {
+  const rows = await db
+    .select({ ym: sql<string>`substr(${moments.date}, 1, 7)`, n: sql<number>`count(*)` })
+    .from(moments)
+    .where(whereFor(f))
+    .groupBy(sql`substr(${moments.date}, 1, 7)`)
+    .orderBy(sql`count(*) desc`)
+    .limit(1);
+  const r = rows[0];
+  return r ? { y: Number(r.ym.slice(0, 4)), m: Number(r.ym.slice(5, 7)) - 1, n: Number(r.n) } : null;
+}
+
+/** El mes más reciente que tiene algún momento (o null si no hay ninguno). */
+export async function getLatestMonth() {
+  const [r] = await db.select({ d: sql<string | null>`max(${moments.date})` }).from(moments).where(isNull(moments.deletedAt));
+  return r?.d ? { y: Number(r.d.slice(0, 4)), m: Number(r.d.slice(5, 7)) - 1 } : null;
+}

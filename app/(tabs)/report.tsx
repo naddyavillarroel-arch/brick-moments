@@ -1,23 +1,19 @@
 import { useFocusEffect } from 'expo-router';
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Selector } from '../../components/FilterSelector';
 import { MomentCard } from '../../components/MomentList';
 import { PickerSheet, type Option } from '../../components/PickerSheet';
-import { getRecent, type MomentWithPhotos } from '../../db/momentsRepo';
+import {
+  findMoments, getLatestMonth, getMomentStats, getMonthCounts, getTopMonth, getYears,
+  type MomentWithPhotos,
+} from '../../db/momentsRepo';
 import { useI18n } from '../../lib/i18n';
 import { C, softShadow } from '../../lib/theme';
 
-function Selector({ label, value, active, onPress }: { label: string; value: string; active: boolean; onPress: () => void }) {
-  return (
-    <Pressable style={[s.sel, active && s.selOn]} onPress={onPress}>
-      <View style={{ flex: 1 }}>
-        <Text style={s.selLabel}>{label}</Text>
-        <Text style={s.selValue} numberOfLines={1}>{value}</Text>
-      </View>
-      <Text style={s.chev}>▾</Text>
-    </Pressable>
-  );
-}
+const PAGE = 10; // resultados que se muestran por tanda
+
+type Top = { y: number; m: number; n: number } | null;
 
 function Chip({ label, active, onPress }: { label: string; active: boolean; onPress: () => void }) {
   return (
@@ -29,45 +25,50 @@ function Chip({ label, active, onPress }: { label: string; active: boolean; onPr
 
 export default function Report() {
   const { t, months, monthsShort } = useI18n();
-  const [all, setAll] = useState<MomentWithPhotos[]>([]);
+  const [ready, setReady] = useState(false);
   const [year, setYear] = useState<number | null>(null);
   const [month, setMonth] = useState<number | null>(null);
   const [onlyFav, setOnlyFav] = useState(false);
+  const [limit, setLimit] = useState(PAGE);
   const [sheet, setSheet] = useState<'year' | 'month' | null>(null);
 
-  useFocusEffect(useCallback(() => { getRecent(100000).then(setAll); }, []));
+  const [years, setYears] = useState<number[]>([]);
+  const [stats, setStats] = useState({ total: 0, days: 0, fav: 0, photos: 0 });
+  const [perMonth, setPerMonth] = useState<number[]>(Array(12).fill(0));
+  const [top, setTop] = useState<Top>(null);
+  const [items, setItems] = useState<MomentWithPhotos[]>([]);
 
-  const yearOf = (m: MomentWithPhotos) => Number(m.date.slice(0, 4));
-  const monthOf = (m: MomentWithPhotos) => Number(m.date.slice(5, 7)) - 1;
+  useEffect(() => { setLimit(PAGE); }, [year, month, onlyFav]); // al cambiar un filtro, vuelve a los primeros 10
 
-  const years = useMemo(() => Array.from(new Set(all.map(yearOf))).sort((a, b) => b - a), [all]);
-  const base = useMemo(() => all.filter((m) => !onlyFav || m.isFavorite), [all, onlyFav]);
-  const byYear = useMemo(() => base.filter((m) => year === null || yearOf(m) === year), [base, year]);
-  const perMonth = useMemo(() => {
-    const a: number[] = Array(12).fill(0);
-    byYear.forEach((m) => a[monthOf(m)]++);
-    return a;
-  }, [byYear]);
-  const top = useMemo(() => {
-    const c: Record<string, number> = {};
-    byYear.forEach((m) => { const k = m.date.slice(0, 7); c[k] = (c[k] ?? 0) + 1; });
-    const e = Object.entries(c).sort((a, b) => b[1] - a[1])[0];
-    return e ? { y: Number(e[0].slice(0, 4)), m: Number(e[0].slice(5, 7)) - 1, n: e[1] } : null;
-  }, [byYear]);
-  const filtered = useMemo(
-    () => byYear.filter((m) => month === null || monthOf(m) === month).sort((a, b) => b.date.localeCompare(a.date)),
-    [byYear, month]
-  );
+  useFocusEffect(useCallback(() => {
+    let alive = true;
+    (async () => {
+      // Primera vez: arrancar en el último mes que tenga momentos (o el mes actual si aún no hay ninguno)
+      if (!ready) {
+        const latest = await getLatestMonth();
+        if (!alive) return;
+        const now = new Date();
+        setYear(latest?.y ?? now.getFullYear());
+        setMonth(latest?.m ?? now.getMonth());
+        setReady(true);
+        return;
+      }
+      const f = { fav: onlyFav, year, month };
+      const byYear = { fav: onlyFav, year };
+      const [yrs, st, pm, tp, rows] = await Promise.all([
+        getYears(), getMomentStats(f), getMonthCounts(byYear), getTopMonth(byYear), findMoments(f, limit),
+      ]);
+      if (!alive) return;
+      setYears(Array.from(new Set([new Date().getFullYear(), ...yrs])).sort((a, b) => b - a));
+      setStats(st); setPerMonth(pm); setTop(tp); setItems(rows);
+    })();
+    return () => { alive = false; };
+  }, [ready, year, month, onlyFav, limit]));
 
-  const stats = {
-    total: filtered.length,
-    days: new Set(filtered.map((m) => m.date)).size,
-    photos: filtered.reduce((n, m) => n + m.photos.length, 0),
-    fav: filtered.filter((m) => m.isFavorite).length,
-  };
+  if (!ready) return null;
 
   const hasFilters = year !== null || month !== null || onlyFav;
-  const clear = () => { setYear(null); setMonth(null); setOnlyFav(false); };
+  const clear = () => { setYear(null); setMonth(null); setOnlyFav(false); }; // muestra todo (siempre de 10 en 10)
   const topActive = !!top && year === top.y && month === top.m;
   const applyTop = () => {
     if (!top) return;
@@ -119,9 +120,15 @@ export default function Report() {
           </Pressable>
         ))}
 
-        <Text style={s.h}>{t('rep.results', { n: filtered.length })}</Text>
-        {filtered.length === 0 && <Text style={s.none}>{t('rep.none')}</Text>}
-        {filtered.slice(0, 100).map((m) => <MomentCard key={m.id} item={m} />)}
+        <Text style={s.h}>{t('rep.results', { n: stats.total })}</Text>
+        {items.length > 0 && <Text style={s.topInfo}>{t('list.showing', { n: items.length, total: stats.total })}</Text>}
+        {items.length === 0 && <Text style={s.none}>{t('rep.none')}</Text>}
+        {items.map((m) => <MomentCard key={m.id} item={m} viewMode zoom />)}
+        {stats.total > limit && (
+          <Pressable style={s.more} onPress={() => setLimit(limit + PAGE)}>
+            <Text style={s.moreTxt}>{t('list.more')} ({stats.total - limit})</Text>
+          </Pressable>
+        )}
       </ScrollView>
 
       <PickerSheet visible={sheet === 'year'} title={t('rep.year')} options={yearOptions} selected={year} onSelect={setYear} onClose={() => setSheet(null)} />
@@ -141,11 +148,6 @@ const s = StyleSheet.create({
   filterHead: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
   clear: { color: C.red, fontWeight: '700', fontSize: 13 },
   selRow: { flexDirection: 'row', gap: 10 },
-  sel: { flex: 1, flexDirection: 'row', alignItems: 'center', backgroundColor: C.bg, borderRadius: 14, paddingVertical: 10, paddingHorizontal: 12 },
-  selOn: { backgroundColor: C.yellowP },
-  selLabel: { fontSize: 11, fontWeight: '700', color: C.muted },
-  selValue: { fontSize: 16, fontWeight: '800', color: C.ink },
-  chev: { fontSize: 16, color: C.ink, marginLeft: 6 },
   chipRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   chip: { backgroundColor: C.bg, paddingHorizontal: 12, paddingVertical: 8, borderRadius: 16 },
   chipOn: { backgroundColor: C.yellowP },
@@ -157,4 +159,6 @@ const s = StyleSheet.create({
   fill: { height: 12, borderRadius: 6, minWidth: 6 },
   cnt: { color: C.ink, fontWeight: '700', fontSize: 12 },
   none: { color: C.muted, textAlign: 'center', marginVertical: 12 },
+  more: { backgroundColor: C.blueP, paddingVertical: 14, borderRadius: 16, alignItems: 'center' },
+  moreTxt: { color: C.ink, fontWeight: '800', fontSize: 15 },
 });
